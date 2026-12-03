@@ -49,6 +49,12 @@ Debug version:
 `sudo apt-get install build-essential cmake libusb-1.0-0-dev pkg-config`
 
 
+### Prerequisites for Linux (openSUSE):
+
+
+`sudo zypper install gcc gcc-c++ make cmake libusb-1_0-devel pkg-config`
+
+
 ### Build host software on Linux:
 
 `wget https://github.com/airspy/airspyhf/archive/master.zip`
