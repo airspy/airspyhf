@@ -32,6 +32,11 @@ ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSI
 #include <stdlib.h>
 #include <string.h>
 #include <libusb.h>
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <time.h>
+#endif
 #include <pthread.h>
 #include <math.h>
 
@@ -78,6 +83,7 @@ static const char str_prefix_serial_airspyhf[STR_PREFIX_SERIAL_AIRSPYHF_SIZE] =
 #define INITIAL_AMPLITUDE (-0.0045f)
 
 #define LIBUSB_CTRL_TIMEOUT_MS (500)
+#define TRANSFER_DRAIN_TIMEOUT_MS (2000)
 
 #pragma pack(push,1)
 
@@ -120,7 +126,7 @@ typedef struct airspyhf_device
 	airspyhf_complex_float_t vec;
 	struct iq_balancer_t *iq_balancer;
 	uint32_t transfer_count;
-	int32_t transfer_live;
+	volatile long transfer_live;
 	uint32_t buffer_size;
 	uint32_t dropped_buffers;
 	uint32_t dropped_buffers_queue[RAW_BUFFER_COUNT];
@@ -147,24 +153,28 @@ static const uint16_t airspyhf_usb_pid = 0x800C;
 
 static int airspyhf_config_read(airspyhf_device_t* device, uint8_t *buffer, uint16_t length);
 
+static long transfers_add(airspyhf_device_t* device, long delta)
+{
+#ifdef _WIN32
+	return InterlockedExchangeAdd(&device->transfer_live, delta) + delta;
+#else
+	return __atomic_add_fetch(&device->transfer_live, delta, __ATOMIC_SEQ_CST);
+#endif
+}
+
 static int cancel_transfers(airspyhf_device_t* device)
 {
 	uint32_t transfer_index;
-	struct timeval canceltv = { 0, 50 };
 
 	if (device->transfers != NULL)
 	{
-		for (transfer_index = 0; transfer_index<device->transfer_count; transfer_index++)
+		for (transfer_index = 0; transfer_index < device->transfer_count; transfer_index++)
 		{
 			if (device->transfers[transfer_index] != NULL)
 			{
 				libusb_cancel_transfer(device->transfers[transfer_index]);
 			}
 		}
-
-		for (transfer_index = 0; transfer_index < device->transfer_count && device->transfer_live > 0; transfer_index++)
-			libusb_handle_events_timeout_completed(device->usb_context, &canceltv, NULL);
-
 		return AIRSPYHF_SUCCESS;
 	}
 	else
@@ -173,35 +183,53 @@ static int cancel_transfers(airspyhf_device_t* device)
 	}
 }
 
+static void LIBUSB_CALL orphan_transfer_callback(struct libusb_transfer* usb_transfer)
+{
+	(void)usb_transfer;
+}
+
 static int free_transfers(airspyhf_device_t* device)
 {
 	int i;
 	uint32_t transfer_index;
+	long inFlight;
 
 	if (device->transfers != NULL)
 	{
-		free(device->output_buffer);
-		device->output_buffer = NULL;
-
+		inFlight = transfers_add(device, 0);
 		for (transfer_index = 0; transfer_index < device->transfer_count; transfer_index++)
 		{
 			if (device->transfers[transfer_index] != NULL)
 			{
-				free(device->transfers[transfer_index]->buffer);
-				libusb_free_transfer(device->transfers[transfer_index]);
+				if (inFlight == 0)
+				{
+					free(device->transfers[transfer_index]->buffer);
+					libusb_free_transfer(device->transfers[transfer_index]);
+				}
+				else
+				{
+					device->transfers[transfer_index]->callback = orphan_transfer_callback;
+				}
 				device->transfers[transfer_index] = NULL;
 			}
 		}
+		transfers_add(device, -inFlight);
 		free(device->transfers);
 		device->transfers = NULL;
+	}
 
-		for (i = 0; i < RAW_BUFFER_COUNT; i++)
+	if (device->output_buffer != NULL)
+	{
+		free(device->output_buffer);
+		device->output_buffer = NULL;
+	}
+
+	for (i = 0; i < RAW_BUFFER_COUNT; i++)
+	{
+		if (device->received_samples_queue[i] != NULL)
 		{
-			if (device->received_samples_queue[i] != NULL)
-			{
-				free(device->received_samples_queue[i]);
-				device->received_samples_queue[i] = NULL;
-			}
+			free(device->received_samples_queue[i]);
+			device->received_samples_queue[i] = NULL;
 		}
 	}
 
@@ -277,13 +305,13 @@ static int prepare_transfers(airspyhf_device_t* device, const uint_fast8_t endpo
 			device->transfers[transfer_index]->endpoint = endpoint_address;
 			device->transfers[transfer_index]->callback = callback;
 
+			transfers_add(device, 1);
 			error = libusb_submit_transfer(device->transfers[transfer_index]);
 			if (error != 0)
 			{
+				transfers_add(device, -1);
 				return AIRSPYHF_ERROR;
 			}
-			else
-				device->transfer_live++;
 		}
 		return AIRSPYHF_SUCCESS;
 	}
@@ -423,8 +451,8 @@ static void LIBUSB_CALL airspyhf_libusb_transfer_callback(struct libusb_transfer
 {
 	airspyhf_complex_int16_t *temp;
 	airspyhf_device_t* device = (airspyhf_device_t*) usb_transfer->user_data;
-	
-	device->transfer_live--;
+
+	transfers_add(device, -1);
 	if (!device->streaming || device->stop_requested)
 	{
 		return;
@@ -455,12 +483,12 @@ static void LIBUSB_CALL airspyhf_libusb_transfer_callback(struct libusb_transfer
 
 		pthread_mutex_unlock(&device->consumer_mp);
 
+		transfers_add(device, 1);
 		if (libusb_submit_transfer(usb_transfer) != 0)
 		{
+			transfers_add(device, -1);
 			device->streaming = false;
 		}
-		else
-			device->transfer_live ++;
 	}
 	else
 	{
@@ -495,30 +523,65 @@ static void* transfer_threadproc(void* arg)
 	return NULL;
 }
 
+static uint64_t now_ms(void)
+{
+#ifdef _WIN32
+	return GetTickCount64();
+#else
+	struct timespec now;
+	clock_gettime(CLOCK_MONOTONIC, &now);
+	return (uint64_t)now.tv_sec * 1000 + (uint64_t)now.tv_nsec / 1000000;
+#endif
+}
+
+static void drain_transfers(airspyhf_device_t* device)
+{
+	struct timeval timeout = { 0, 100000 };
+	long remaining = transfers_add(device, 0);
+	long last = remaining;
+	uint64_t progress = now_ms();
+
+	while (remaining > 0 && now_ms() - progress < TRANSFER_DRAIN_TIMEOUT_MS)
+	{
+		libusb_handle_events_timeout_completed(device->usb_context, &timeout, NULL);
+		remaining = transfers_add(device, 0);
+		if (remaining < last)
+		{
+			last = remaining;
+			progress = now_ms();
+		}
+		else
+		{
+			cancel_transfers(device);
+		}
+	}
+}
+
 static int kill_io_threads(airspyhf_device_t* device)
 {
-	struct timeval timeout = { 0, 0 };
-
 	if (device->stop_requested)
 	{
-		device->stop_requested = false;
 		device->streaming = false;
+		device->stop_requested = false;
 		cancel_transfers(device);
 
 		pthread_mutex_lock(&device->consumer_mp);
 		pthread_cond_signal(&device->consumer_cv);
 		pthread_mutex_unlock(&device->consumer_mp);
 
-		if (device->transfer_thread_running) {
+		if (device->transfer_thread_running)
+		{
 			pthread_join(device->transfer_thread, NULL);
 			device->transfer_thread_running = false;
 		}
-		if (device->consumer_thread_running) {
+		if (device->consumer_thread_running)
+		{
 			pthread_join(device->consumer_thread, NULL);
 			device->consumer_thread_running = false;
 		}
 
-		libusb_handle_events_timeout_completed(device->usb_context, &timeout, NULL);
+		cancel_transfers(device);
+		drain_transfers(device);
 	}
 
 	return AIRSPYHF_SUCCESS;
@@ -532,17 +595,16 @@ static int create_io_threads(airspyhf_device_t* device, airspyhf_sample_block_cb
 	if (!device->streaming && !device->stop_requested)
 	{
 		device->callback = callback;
+		device->received_samples_queue_head = 0;
+		device->received_samples_queue_tail = 0;
+		device->received_buffer_count = 0;
 		device->streaming = true;
 
-		result = prepare_transfers(device, LIBUSB_ENDPOINT_IN | AIRSPYHF_ENDPOINT_IN, (libusb_transfer_cb_fn)airspyhf_libusb_transfer_callback);
+		result = prepare_transfers(device, LIBUSB_ENDPOINT_IN | AIRSPYHF_ENDPOINT_IN, airspyhf_libusb_transfer_callback);
 		if (result != AIRSPYHF_SUCCESS)
 		{
 			return result;
 		}
-
-		device->received_samples_queue_head = 0;
-		device->received_samples_queue_tail = 0;
-		device->received_buffer_count = 0;
 
 		pthread_attr_init(&attr);
 		pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_JOINABLE);
@@ -703,7 +765,6 @@ static void airspyhf_open_device(airspyhf_device_t* device,
 					if (serial_number_len == AIRSPYHF_SERIAL_SIZE && !memcmp(str_prefix_serial_airspyhf, serial_number, STR_PREFIX_SERIAL_AIRSPYHF_SIZE))
 					{
 						uint64_t serial = SERIAL_NUMBER_UNUSED;
-						// use same code to determine device's serial number as in airspyhf_list_devices()
 						{
 							char *start, *end;
 							serial_number[AIRSPYHF_SERIAL_SIZE] = 0;
@@ -868,7 +929,6 @@ int airspyhf_list_devices(uint64_t *serials, int count)
 	}
 
 #ifdef __ANDROID__
-	// LibUSB does not support device discovery on android
 	libusb_set_option(NULL, LIBUSB_OPTION_NO_DEVICE_DISCOVERY, NULL);
 #endif
 
@@ -952,7 +1012,6 @@ static int airspyhf_open_init(airspyhf_device_t** device, uint64_t serial_number
 	}
 
 #ifdef __ANDROID__
-	// LibUSB does not support device discovery on android
 	libusb_set_option(NULL, LIBUSB_OPTION_NO_DEVICE_DISCOVERY, NULL);
 #endif
 
@@ -989,6 +1048,7 @@ static int airspyhf_open_init(airspyhf_device_t** device, uint64_t serial_number
 	lib_device->buffer_size = SAMPLES_TO_TRANSFER * sizeof(airspyhf_complex_int16_t);
 	lib_device->streaming = false;
 	lib_device->stop_requested = false;
+	lib_device->transfer_live = 0;
 
 	lib_device->supported_samplerates = NULL;
 	lib_device->samplerate_architectures = NULL;
@@ -1005,7 +1065,7 @@ static int airspyhf_open_init(airspyhf_device_t** device, uint64_t serial_number
 			if (result != AIRSPYHF_SUCCESS)
 			{
 				memset(lib_device->samplerate_architectures, 0, lib_device->supported_samplerate_count * sizeof(uint8_t)); // Assume Zero IF for all
-				result = AIRSPYHF_SUCCESS; // Clear this error for backward compatibility.
+				result = AIRSPYHF_SUCCESS;
 			}
 		}
 		else
@@ -1279,6 +1339,7 @@ int ADDCALL airspyhf_set_samplerate(airspyhf_device_t* device, uint32_t samplera
 		device->filter_gain = 1.0;
 	}
 
+	device->freq_khz = 0;
 	airspyhf_set_freq_double(device, device->freq_hz);
 	
 	return AIRSPYHF_SUCCESS;
@@ -1323,11 +1384,18 @@ int ADDCALL airspyhf_start(airspyhf_device_t* device, airspyhf_sample_block_cb_f
 
 	libusb_clear_halt(device->usb_device, LIBUSB_ENDPOINT_IN | AIRSPYHF_ENDPOINT_IN);
 
-	result = airspyhf_set_receiver_mode(device, RECEIVER_MODE_ON);
-	if (result == AIRSPYHF_SUCCESS)
+	device->ctx = ctx;
+	result = create_io_threads(device, callback);
+	if (result != AIRSPYHF_SUCCESS)
 	{
-		device->ctx = ctx;
-		result = create_io_threads(device, callback);
+		return result;
+	}
+
+	result = airspyhf_set_receiver_mode(device, RECEIVER_MODE_ON);
+	if (result != AIRSPYHF_SUCCESS)
+	{
+		device->stop_requested = true;
+		kill_io_threads(device);
 	}
 
 	return result;
@@ -1341,8 +1409,9 @@ int ADDCALL airspyhf_is_streaming(airspyhf_device_t* device)
 int ADDCALL airspyhf_stop(airspyhf_device_t* device)
 {
 	int result1, result2;
-	device->stop_requested = true;
+
 	result1 = airspyhf_set_receiver_mode(device, RECEIVER_MODE_OFF);
+	device->stop_requested = true;
 	result2 = kill_io_threads(device);
 
 #ifndef _WIN32

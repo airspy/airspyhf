@@ -1,0 +1,11 @@
+﻿################################################################################
+# This .gitignore file was automatically created by Microsoft(R) Visual Studio.
+################################################################################
+
+/libairspyhf/.vs/airspyhf
+/libairspyhf/x64/Release
+/libairspyhf/x86/Release
+/libairspyhf/x86/Debug
+/libairspyhf/x64/Debug
+/libairspyhf/src/special.c
+/libairspyhf/airspyhf.vcxproj.user

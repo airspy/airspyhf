@@ -44,7 +44,7 @@
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|Win32'" Label="Configuration">
     <ConfigurationType>DynamicLibrary</ConfigurationType>
     <UseDebugLibraries>false</UseDebugLibraries>
-    <PlatformToolset>v143</PlatformToolset>
+    <PlatformToolset>ClangCL</PlatformToolset>
     <WholeProgramOptimization>true</WholeProgramOptimization>
     <CharacterSet>Unicode</CharacterSet>
   </PropertyGroup>
@@ -57,7 +57,7 @@
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'" Label="Configuration">
     <ConfigurationType>DynamicLibrary</ConfigurationType>
     <UseDebugLibraries>false</UseDebugLibraries>
-    <PlatformToolset>v143</PlatformToolset>
+    <PlatformToolset>ClangCL</PlatformToolset>
     <WholeProgramOptimization>true</WholeProgramOptimization>
     <CharacterSet>Unicode</CharacterSet>
   </PropertyGroup>
@@ -81,29 +81,29 @@
   <PropertyGroup Label="UserMacros" />
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">
     <LinkIncremental>true</LinkIncremental>
-    <IncludePath>..\..\libpthread-2-9-1-win\include;..\..\libusb-1.0.20\include\libusb-1.0;$(IncludePath)</IncludePath>
-    <LibraryPath>..\..\libpthread-2-9-1-win\lib\x86;..\..\libusb-1.0.20\MS32\dll;$(LibraryPath)</LibraryPath>
+    <IncludePath>..\..\libpthread-2-9-1-win\include;..\..\libusb-1.0.30\include;$(IncludePath)</IncludePath>
+    <LibraryPath>..\..\libpthread-2-9-1-win\lib\x86;..\..\libusb-1.0.30\VS2022\MS32\dll;$(LibraryPath)</LibraryPath>
     <OutDir>$(SolutionDir)$(PlatformTarget)\$(Configuration)\</OutDir>
     <IntDir>$(SolutionDir)$(PlatformTarget)\$(Configuration)\</IntDir>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
     <LinkIncremental>true</LinkIncremental>
-    <IncludePath>..\..\libpthread-2-9-1-win\include;..\..\libusb-1.0.20\include\libusb-1.0;$(IncludePath)</IncludePath>
-    <LibraryPath>..\..\libpthread-2-9-1-win\lib\x64;..\..\libusb-1.0.20\MS64\dll;$(LibraryPath)</LibraryPath>
+    <IncludePath>..\..\libpthread-2-9-1-win\include;..\..\libusb-1.0.30\include;$(IncludePath)</IncludePath>
+    <LibraryPath>..\..\libpthread-2-9-1-win\lib\x64;..\..\libusb-1.0.30\VS2022\MS64\dll;$(LibraryPath)</LibraryPath>
     <OutDir>$(SolutionDir)$(PlatformTarget)\$(Configuration)\</OutDir>
     <IntDir>$(SolutionDir)$(PlatformTarget)\$(Configuration)\</IntDir>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">
     <LinkIncremental>false</LinkIncremental>
-    <IncludePath>..\..\libpthread-2-9-1-win\include;..\..\libusb-1.0.20\include\libusb-1.0;$(IncludePath)</IncludePath>
-    <LibraryPath>..\..\libpthread-2-9-1-win\lib\x86;..\..\libusb-1.0.20\MS32\dll;$(LibraryPath)</LibraryPath>
+    <IncludePath>..\..\libpthread-2-9-1-win\include;..\..\libusb-1.0.30\include;$(IncludePath)</IncludePath>
+    <LibraryPath>..\..\libpthread-2-9-1-win\lib\x86;..\..\libusb-1.0.30\VS2022\MS32\dll;$(LibraryPath)</LibraryPath>
     <OutDir>$(SolutionDir)$(PlatformTarget)\$(Configuration)\</OutDir>
     <IntDir>$(SolutionDir)$(PlatformTarget)\$(Configuration)\</IntDir>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
     <LinkIncremental>false</LinkIncremental>
-    <IncludePath>..\..\libpthread-2-9-1-win\include;..\..\libusb-1.0.20\include\libusb-1.0;$(IncludePath)</IncludePath>
-    <LibraryPath>..\..\libpthread-2-9-1-win\lib\x64;..\..\libusb-1.0.20\MS64\dll;$(LibraryPath)</LibraryPath>
+    <IncludePath>..\..\libpthread-2-9-1-win\include;..\..\libusb-1.0.30\include;$(IncludePath)</IncludePath>
+    <LibraryPath>..\..\libpthread-2-9-1-win\lib\x64;..\..\libusb-1.0.30\VS2022\MS64\dll;$(LibraryPath)</LibraryPath>
     <OutDir>$(SolutionDir)$(PlatformTarget)\$(Configuration)\</OutDir>
     <IntDir>$(SolutionDir)$(PlatformTarget)\$(Configuration)\</IntDir>
   </PropertyGroup>
@@ -155,6 +155,8 @@
       <BufferSecurityCheck>false</BufferSecurityCheck>
       <ExceptionHandling>false</ExceptionHandling>
       <OmitFramePointers>true</OmitFramePointers>
+      <FavorSizeOrSpeed>Speed</FavorSizeOrSpeed>
+      <FloatingPointExceptions>false</FloatingPointExceptions>
     </ClCompile>
     <Link>
       <SubSystem>Windows</SubSystem>
@@ -175,6 +177,9 @@
       <PreprocessorDefinitions>NDEBUG;_WINDOWS;_USRDLL;AIRSPY_2015_EXPORTS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
       <FloatingPointModel>Fast</FloatingPointModel>
+      <OmitFramePointers>true</OmitFramePointers>
+      <EnableEnhancedInstructionSet>
+      </EnableEnhancedInstructionSet>
     </ClCompile>
     <Link>
       <SubSystem>Windows</SubSystem>
