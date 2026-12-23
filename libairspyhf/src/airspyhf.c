@@ -58,6 +58,9 @@ typedef int bool;
 #define MIN(a,b) ((a) < (b) ? a : b)
 
 #define SAMPLES_TO_TRANSFER (1024 * 4)
+#define BASE_BUFFER_SIZE (SAMPLES_TO_TRANSFER * (uint32_t)sizeof(airspyhf_complex_int16_t))
+#define BASE_BUFFER_RATE (625000)
+#define TRANSFER_GRANULE_SIZE (512)
 #define SERIAL_NUMBER_UNUSED (0)
 #define FILE_DESCRIPTOR_UNUSED (-1)
 #define RAW_BUFFER_COUNT (8)
@@ -128,6 +131,8 @@ typedef struct airspyhf_device
 	uint32_t transfer_count;
 	volatile long transfer_live;
 	uint32_t buffer_size;
+	bool raw_io;
+	int raw_io_max;
 	uint32_t dropped_buffers;
 	uint32_t dropped_buffers_queue[RAW_BUFFER_COUNT];
 	airspyhf_complex_int16_t *received_samples_queue[RAW_BUFFER_COUNT];
@@ -317,6 +322,84 @@ static int prepare_transfers(airspyhf_device_t* device, const uint_fast8_t endpo
 	}
 
 	return AIRSPYHF_ERROR;
+}
+
+#ifdef _WIN32
+typedef int (LIBUSB_CALL* raw_io_set_fn)(libusb_device_handle* dev_handle, uint8_t endpoint, int enable);
+typedef int (LIBUSB_CALL* raw_io_max_fn)(libusb_device_handle* dev_handle, uint8_t endpoint);
+
+static void enable_raw_io(airspyhf_device_t* device)
+{
+	HMODULE module = NULL;
+	raw_io_set_fn set_raw_io;
+	raw_io_max_fn max_raw_io;
+	int max_size;
+	int packet_size;
+	if (!GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)libusb_get_version(), &module))
+	{
+		return;
+	}
+	set_raw_io = (raw_io_set_fn)GetProcAddress(module, "libusb_endpoint_set_raw_io");
+	max_raw_io = (raw_io_max_fn)GetProcAddress(module, "libusb_get_max_raw_io_transfer_size");
+	if (set_raw_io == NULL || max_raw_io == NULL)
+	{
+		return;
+	}
+	max_size = max_raw_io(device->usb_device, LIBUSB_ENDPOINT_IN | AIRSPYHF_ENDPOINT_IN);
+	packet_size = libusb_get_max_packet_size(libusb_get_device(device->usb_device), LIBUSB_ENDPOINT_IN | AIRSPYHF_ENDPOINT_IN);
+	if (max_size < (int)device->buffer_size || packet_size <= 0 || device->buffer_size % (uint32_t)packet_size != 0)
+	{
+		return;
+	}
+	device->raw_io = set_raw_io(device->usb_device, LIBUSB_ENDPOINT_IN | AIRSPYHF_ENDPOINT_IN, 1) == 0;
+	device->raw_io_max = device->raw_io ? max_size : 0;
+}
+#endif
+
+static uint32_t buffer_size_for_rate(const airspyhf_device_t* device)
+{
+	uint64_t rate = device->current_samplerate;
+	uint64_t granules;
+	uint32_t limit;
+
+	granules = (rate * BASE_BUFFER_SIZE + BASE_BUFFER_RATE * (uint64_t)TRANSFER_GRANULE_SIZE / 2) / (BASE_BUFFER_RATE * (uint64_t)TRANSFER_GRANULE_SIZE);
+	if (granules == 0)
+	{
+		granules = 1;
+	}
+	if (device->raw_io)
+	{
+		limit = (uint32_t)device->raw_io_max / TRANSFER_GRANULE_SIZE;
+		if (granules > limit)
+		{
+			granules = limit;
+		}
+	}
+	return (uint32_t)granules * TRANSFER_GRANULE_SIZE;
+}
+
+static int resize_transfers(airspyhf_device_t* device)
+{
+	uint32_t size;
+
+	size = buffer_size_for_rate(device);
+	if (size == device->buffer_size && device->transfers != NULL)
+	{
+		return AIRSPYHF_SUCCESS;
+	}
+	if (device->streaming || device->transfer_thread_running || device->consumer_thread_running)
+	{
+		return AIRSPYHF_ERROR;
+	}
+	cancel_transfers(device);
+	free_transfers(device);
+	device->buffer_size = size;
+	if (allocate_transfers(device) != AIRSPYHF_SUCCESS)
+	{
+		free_transfers(device);
+		return AIRSPYHF_ERROR;
+	}
+	return AIRSPYHF_SUCCESS;
 }
 
 static void multiply_complex_complex(airspyhf_complex_float_t *a, const airspyhf_complex_float_t *b)
@@ -1045,10 +1128,15 @@ static int airspyhf_open_init(airspyhf_device_t** device, uint64_t serial_number
 	lib_device->transfers = NULL;
 	lib_device->callback = NULL;
 	lib_device->transfer_count = 16;
-	lib_device->buffer_size = SAMPLES_TO_TRANSFER * sizeof(airspyhf_complex_int16_t);
+	lib_device->buffer_size = BASE_BUFFER_SIZE;
 	lib_device->streaming = false;
 	lib_device->stop_requested = false;
 	lib_device->transfer_live = 0;
+	lib_device->raw_io = false;
+	lib_device->raw_io_max = 0;
+#ifdef _WIN32
+	enable_raw_io(lib_device);
+#endif
 
 	lib_device->supported_samplerates = NULL;
 	lib_device->samplerate_architectures = NULL;
@@ -1377,6 +1465,12 @@ int ADDCALL airspyhf_set_receiver_mode(airspyhf_device_t* device, receiver_mode_
 int ADDCALL airspyhf_start(airspyhf_device_t* device, airspyhf_sample_block_cb_fn callback, void* ctx)
 {
 	int result;
+
+	result = resize_transfers(device);
+	if (result != AIRSPYHF_SUCCESS)
+	{
+		return result;
+	}
 
 	memset(device->dropped_buffers_queue, 0, RAW_BUFFER_COUNT * sizeof(uint32_t));
 	device->dropped_buffers = 0;
