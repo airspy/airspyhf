@@ -6,6 +6,7 @@ includedir=@includedir@
 Name: AirSpy HF+ Library
 Description: C Utility Library
 Version: @VERSION@
+Requires.private: libusb-1.0
 Cflags: -I${includedir}/libairspyhf/ @AIRSPYHF_PC_CFLAGS@
 Libs: -L${libdir} -lairspyhf -lm
 Libs.private: @AIRSPYHF_PC_LIBS@
